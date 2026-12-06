@@ -93,6 +93,39 @@ Runtime characteristics worth knowing before you deploy:
 
 ---
 
+## Hardened image: `Dockerfile.hardened`
+
+For platforms or security reviews that ask for a hardened image. Same app, same
+build stages, but the runtime is
+[distroless](https://github.com/GoogleContainerTools/distroless) `nonroot`: no
+shell, no package manager, nothing to exploit or scan beyond Node and your app.
+
+```sh
+docker build -f Dockerfile.hardened -t nextjs-app-hardened .
+```
+
+How it differs from the main `Dockerfile`:
+
+- **No shell or `apt`.** That means no `tini` (Node is PID 1 and still stops on
+  `SIGTERM`) and no `HEALTHCHECK`. Azure Container Apps ignores `HEALTHCHECK`
+  anyway; configure probes on the platform.
+- **App files are root-owned.** The non-root user (uid 65532) can read the code
+  but not change it. Only `.next/cache` is writable, for ISR and the image
+  optimiser.
+- **Both base images are overridable and can be pinned by digest:**
+  `--build-arg NODE_VERSION=...@sha256:...` and
+  `--build-arg DISTROLESS_IMAGE=gcr.io/distroless/nodejs22-debian12:nonroot@sha256:...`.
+  Keep the Node major versions of the two in step.
+- **Optional install hardening.** `--build-arg IGNORE_SCRIPTS=true` skips
+  dependency lifecycle scripts (a supply-chain measure; it breaks packages that
+  build or download something at install time). A private registry token can be
+  supplied as a BuildKit secret, so it never lands in a layer:
+  `docker build --secret id=npm_auth,src=<path-to-.npmrc> ...`
+
+`PORT` works as in the main image, as a build arg or at runtime.
+
+---
+
 ## docker-compose.yml
 
 ```sh
