@@ -1,0 +1,122 @@
+# syntax=docker.io/docker/dockerfile:1
+#
+# Hardened production image: distroless runtime, no shell, no package manager.
+#
+# Use this when a platform or security review asks for a hardened image
+# (Azure Container Apps with image scanning, for example). The main ./Dockerfile
+# stays the general-purpose choice. Differences, and why they cannot live in one
+# image:
+#   - distroless runtime: no shell, apt, curl or wget, so there is far less to
+#     scan and nothing to exploit if the app is compromised
+#   - no tini: there is no apt to install it. Node is PID 1 and the container
+#     still stops cleanly on SIGTERM
+#   - no HEALTHCHECK: platforms such as Azure Container Apps ignore it and use
+#     their own probes. Configure the probe on the platform instead
+#   - app files are root-owned: the non-root user can read the code but not
+#     change it. Only .next/cache is writable, for ISR and the image optimiser
+#
+#   docker build -f Dockerfile.hardened -t nextjs-app-hardened .
+#
+# Pin both base images by digest for reproducible builds:
+#   --build-arg NODE_VERSION=22-bookworm-slim@sha256:<digest>
+#   --build-arg DISTROLESS_IMAGE=gcr.io/distroless/nodejs22-debian12:nonroot@sha256:<digest>
+#
+# Optional hardening for the install step:
+#   --build-arg IGNORE_SCRIPTS=true     skip dependency lifecycle scripts
+#   --secret id=npm_auth,src=<.npmrc>   auth token for a private registry,
+#                                       mounted for the install and never
+#                                       written to a layer
+#
+# IGNORE_SCRIPTS=true is safe for most apps (sharp ships prebuilt binaries) but
+# breaks any dependency that compiles or downloads something at install time.
+
+ARG NODE_VERSION=22-bookworm-slim
+ARG DISTROLESS_IMAGE=gcr.io/distroless/nodejs22-debian12:nonroot
+ARG PORT=3000
+
+# Debian (glibc) to match the distroless runtime, so native modules such as
+# sharp resolve to the same libc at install time and at run time.
+FROM node:${NODE_VERSION} AS base
+
+# A named stage, because --from does not accept variable expansion.
+FROM ${DISTROLESS_IMAGE} AS runtime-base
+
+# ---------------------------------------------------------------------------
+# Install dependencies only when needed
+# ---------------------------------------------------------------------------
+FROM base AS deps
+ARG IGNORE_SCRIPTS=false
+WORKDIR /app
+
+COPY package.json yarn.lock* package-lock.json* pnpm-lock.yaml* ./
+
+# The secret mount is optional: without it the install runs as normal. When
+# given, it is available only for this RUN and is not stored in the image.
+RUN --mount=type=secret,id=npm_auth,target=/root/.npmrc,required=false \
+    FLAGS=""; \
+    if [ "$IGNORE_SCRIPTS" = "true" ]; then FLAGS="--ignore-scripts"; fi; \
+    if [ -f yarn.lock ]; then \
+      yarn install --frozen-lockfile $FLAGS; \
+    elif [ -f package-lock.json ]; then \
+      npm ci $FLAGS; \
+    elif [ -f pnpm-lock.yaml ]; then \
+      corepack enable pnpm && pnpm install --frozen-lockfile $FLAGS; \
+    else \
+      echo "No lockfile found. Commit a yarn.lock, package-lock.json or pnpm-lock.yaml." >&2; \
+      exit 1; \
+    fi
+
+# ---------------------------------------------------------------------------
+# Rebuild the source code only when needed
+# ---------------------------------------------------------------------------
+FROM base AS builder
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+
+ENV NEXT_TELEMETRY_DISABLED=1
+
+RUN --mount=type=cache,target=/app/.next/cache \
+    if [ -f yarn.lock ]; then \
+      yarn build; \
+    elif [ -f package-lock.json ]; then \
+      npm run build; \
+    elif [ -f pnpm-lock.yaml ]; then \
+      corepack enable pnpm && pnpm build; \
+    else \
+      echo "No lockfile found. Commit a yarn.lock, package-lock.json or pnpm-lock.yaml." >&2; \
+      exit 1; \
+    fi
+
+# Keep the runner's COPY of ./public working for projects without static assets,
+# and prepare an empty cache directory to hand to the non-root user (the runner
+# has no shell, so it cannot mkdir or chown itself).
+RUN mkdir -p /app/public /tmp/next-cache
+
+# ---------------------------------------------------------------------------
+# Hardened production image
+# ---------------------------------------------------------------------------
+FROM runtime-base AS runner
+ARG PORT
+WORKDIR /app
+
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=${PORT} \
+    HOSTNAME=0.0.0.0
+
+# Root-owned and read-only to the app: no --chown.
+COPY --from=builder /app/public ./public
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/.next/static ./.next/static
+
+# The one writable path, for ISR and the image optimiser. 65532 is the uid and
+# gid of the distroless `nonroot` user.
+COPY --from=builder --chown=65532:65532 /tmp/next-cache ./.next/cache
+
+USER nonroot
+
+EXPOSE ${PORT}
+
+# The distroless Node image's entrypoint is `node`, so only the script is given.
+CMD ["server.js"]
