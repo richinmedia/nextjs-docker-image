@@ -21,14 +21,19 @@
 #   --build-arg NODE_VERSION=22-bookworm-slim@sha256:<digest>
 #   --build-arg DISTROLESS_IMAGE=gcr.io/distroless/nodejs22-debian12:nonroot@sha256:<digest>
 #
-# Optional hardening for the install step:
-#   --build-arg IGNORE_SCRIPTS=true     skip dependency lifecycle scripts
+# Install step:
+#   --build-arg IGNORE_SCRIPTS=false    run dependency lifecycle scripts
+#                                       (they are skipped by default)
 #   --secret id=npm_auth,src=<.npmrc>   auth token for a private registry,
 #                                       mounted for the install and never
 #                                       written to a layer
 #
-# IGNORE_SCRIPTS=true is safe for most apps (sharp ships prebuilt binaries) but
-# breaks any dependency that compiles or downloads something at install time.
+# Scripts are skipped by default because they run arbitrary code at install
+# time, and with a registry secret mounted they could read the token. That is
+# safe for most apps (sharp ships prebuilt binaries) but breaks any dependency
+# that compiles or downloads something at install time. If you need scripts,
+# opt out with IGNORE_SCRIPTS=false, and avoid passing the secret in the same
+# build unless you trust every dependency.
 
 ARG NODE_VERSION=22-bookworm-slim
 ARG DISTROLESS_IMAGE=gcr.io/distroless/nodejs22-debian12:nonroot
@@ -45,7 +50,7 @@ FROM ${DISTROLESS_IMAGE} AS runtime-base
 # Install dependencies only when needed
 # ---------------------------------------------------------------------------
 FROM base AS deps
-ARG IGNORE_SCRIPTS=false
+ARG IGNORE_SCRIPTS=true
 WORKDIR /app
 
 COPY package.json yarn.lock* package-lock.json* pnpm-lock.yaml* ./

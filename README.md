@@ -116,10 +116,14 @@ How it differs from the main `Dockerfile`:
   `--build-arg NODE_VERSION=...@sha256:...` and
   `--build-arg DISTROLESS_IMAGE=gcr.io/distroless/nodejs22-debian12:nonroot@sha256:...`.
   Keep the Node major versions of the two in step.
-- **Optional install hardening.** `--build-arg IGNORE_SCRIPTS=true` skips
-  dependency lifecycle scripts (a supply-chain measure; it breaks packages that
-  build or download something at install time). A private registry token can be
-  supplied as a BuildKit secret, so it never lands in a layer:
+- **Install scripts are skipped by default.** Dependency lifecycle scripts run
+  arbitrary code at install time, and could read a registry token if one is
+  mounted. If a package genuinely needs its script (it compiles or downloads
+  something at install time), opt out with `--build-arg IGNORE_SCRIPTS=false`,
+  and avoid passing a secret in the same build unless you trust every
+  dependency.
+- **Private registries.** Supply the token as a BuildKit secret, so it never
+  lands in a layer:
   `docker build --secret id=npm_auth,src=<path-to-.npmrc> ...`
 
 `PORT` works as in the main image, as a build arg or at runtime.
